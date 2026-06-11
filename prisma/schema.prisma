@@ -1,0 +1,118 @@
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+model User {
+  id        String    @id @default(cuid())
+  email     String    @unique
+  name      String?
+  password  String
+  role      Role      @default(CUSTOMER)
+  createdAt DateTime  @default(now())
+  updatedAt DateTime  @updatedAt
+
+  addresses Address[]
+  orders    Order[]
+}
+
+model Address {
+  id        String   @id @default(cuid())
+  userId    String
+  fullName  String
+  phone     String
+  street    String
+  district  String
+  city      String
+  isDefault Boolean  @default(false)
+  createdAt DateTime @default(now())
+
+  user   User    @relation(fields: [userId], references: [id])
+  orders Order[]
+}
+
+model Product {
+  id           String   @id @default(cuid())
+  name         String
+  description  String?
+  price        Float
+  comparePrice Float?
+  affiliateUrl String
+  imageUrl     String?
+  category     String?
+  stock        Int      @default(0)
+  isActive     Boolean  @default(true)
+
+  // CJ Dropshipping
+  cjProductId  String?  // CJ дээрх Product ID
+  cjProductUrl String?  // CJ бүтээгдэхүүний URL (лавлах)
+
+  createdAt DateTime @default(now())
+  updatedAt DateTime @updatedAt
+
+  orderItems OrderItem[]
+}
+
+model Order {
+  id              String      @id @default(cuid())
+  userId          String
+  addressId       String
+  status          OrderStatus @default(PENDING)
+  totalAmount     Float
+  stripePaymentId String?
+  notes           String?
+  createdAt       DateTime    @default(now())
+  updatedAt       DateTime    @updatedAt
+
+  user            User             @relation(fields: [userId], references: [id])
+  address         Address          @relation(fields: [addressId], references: [id])
+  items           OrderItem[]
+  fulfillmentLogs FulfillmentLog[]
+}
+
+model OrderItem {
+  id        String @id @default(cuid())
+  orderId   String
+  productId String
+  quantity  Int
+  price     Float
+
+  order   Order   @relation(fields: [orderId], references: [id])
+  product Product @relation(fields: [productId], references: [id])
+}
+
+model FulfillmentLog {
+  id              String            @id @default(cuid())
+  orderId         String
+  status          FulfillmentStatus @default(QUEUED)
+  externalOrderId String?
+  message         String?
+  createdAt       DateTime          @default(now())
+
+  order Order @relation(fields: [orderId], references: [id])
+}
+
+enum Role {
+  CUSTOMER
+  ADMIN
+}
+
+enum OrderStatus {
+  PENDING
+  PAID
+  PROCESSING
+  SHIPPED
+  DELIVERED
+  CANCELLED
+}
+
+enum FulfillmentStatus {
+  QUEUED
+  PROCESSING
+  ORDERED
+  FAILED
+}

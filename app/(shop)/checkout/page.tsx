@@ -14,9 +14,19 @@ const BANKS = [
   { name: "Капитрон",     icon: "🏦", color: "bg-orange-50 border-orange-200"},
 ];
 
+type SavedAddress = {
+  id: string;
+  fullName: string;
+  phone: string;
+  street: string;
+  district: string;
+  city: string;
+  isDefault: boolean;
+};
+
 function CheckoutContent() {
   const { items, totalPrice, clearCart } = useCartStore();
-  const { data: session } = useSession();
+  const { data: session, status } = useSession();
   const router = useRouter();
   const searchParams = useSearchParams();
 
@@ -34,10 +44,32 @@ function CheckoutContent() {
   } | null>(null);
   const [pollInterval, setPollInterval] = useState<NodeJS.Timeout | null>(null);
 
+  const [savedAddresses, setSavedAddresses] = useState<SavedAddress[]>([]);
+  const [addressMode, setAddressMode] = useState<"saved" | "new">("new");
+  const [selectedAddressId, setSelectedAddressId] = useState<string>("");
+  const [saveAddress, setSaveAddress] = useState(true);
+
   const [form, setForm] = useState({
     fullName: "", phone: "", street: "", district: "", city: "Улаанбаатар", notes: "",
   });
   const set = (k: string, v: string) => setForm((p) => ({ ...p, [k]: v }));
+
+  useEffect(() => {
+    if (status !== "authenticated") return;
+
+    fetch("/api/addresses")
+      .then((r) => r.json())
+      .then((addresses: SavedAddress[]) => {
+        if (!Array.isArray(addresses) || addresses.length === 0) return;
+
+        setSavedAddresses(addresses);
+        setAddressMode("saved");
+        const defaultAddress =
+          addresses.find((a) => a.isDefault) ?? addresses[0];
+        setSelectedAddressId(defaultAddress.id);
+      })
+      .catch(() => {});
+  }, [status]);
 
   // Cancelled төлбөр шалгах
   useEffect(() => {
@@ -66,20 +98,36 @@ function CheckoutContent() {
 
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (step === "address") { setStep("payment"); return; }
+    if (step === "address") {
+      if (addressMode === "saved" && !selectedAddressId) {
+        setError("Хадгалсан хаягаа сонгоно уу");
+        return;
+      }
+      setStep("payment");
+      return;
+    }
 
     setLoading(true);
     setError("");
 
-    const payload = {
-      address: {
-        fullName: form.fullName, phone: form.phone,
-        street: form.street, district: form.district, city: form.city,
-      },
+    const payload: Record<string, unknown> = {
       items: items.map((i) => ({ productId: i.id, quantity: i.quantity, price: i.price })),
       totalAmount: totalPrice(),
       notes: form.notes || undefined,
     };
+
+    if (addressMode === "saved" && selectedAddressId) {
+      payload.addressId = selectedAddressId;
+    } else {
+      payload.address = {
+        fullName: form.fullName,
+        phone: form.phone,
+        street: form.street,
+        district: form.district,
+        city: form.city,
+      };
+      payload.saveAddress = saveAddress;
+    }
 
     try {
       if (paymentMethod === "stripe") {
@@ -221,32 +269,113 @@ function CheckoutContent() {
             {step === "address" && (
               <div className="bg-white border border-gray-100 rounded-xl p-5 space-y-4">
                 <h2 className="text-sm font-medium text-gray-700">Хүргэлтийн хаяг</h2>
-                {[
-                  { key: "fullName", label: "Овог нэр", placeholder: "Болд Батаа" },
-                  { key: "phone",    label: "Утас",      placeholder: "9900 0000" },
-                  { key: "street",   label: "Гудамж / хаяг", placeholder: "1-р хороо, 5-р байр" },
-                  { key: "district", label: "Дүүрэг / сум",  placeholder: "Сүхбаатар дүүрэг" },
-                ].map(({ key, label, placeholder }) => (
-                  <div key={key}>
-                    <label className="block text-xs text-gray-500 mb-1.5">{label} *</label>
-                    <input
-                      required value={(form as any)[key]}
-                      onChange={(e) => set(key, e.target.value)}
-                      placeholder={placeholder}
-                      className="w-full border border-gray-200 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400"
-                    />
+
+                {savedAddresses.length > 0 && (
+                  <div className="space-y-2">
+                    <div className="flex gap-2">
+                      <button
+                        type="button"
+                        onClick={() => setAddressMode("saved")}
+                        className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
+                          addressMode === "saved"
+                            ? "bg-blue-50 border-blue-200 text-blue-700"
+                            : "border-gray-200 text-gray-500 hover:border-gray-300"
+                        }`}
+                      >
+                        Хадгалсан хаяг
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => setAddressMode("new")}
+                        className={`text-xs px-3 py-1.5 rounded-lg border transition-colors ${
+                          addressMode === "new"
+                            ? "bg-blue-50 border-blue-200 text-blue-700"
+                            : "border-gray-200 text-gray-500 hover:border-gray-300"
+                        }`}
+                      >
+                        Шинэ хаяг
+                      </button>
+                    </div>
+
+                    {addressMode === "saved" && (
+                      <div className="space-y-2">
+                        {savedAddresses.map((addr) => (
+                          <label
+                            key={addr.id}
+                            className={`flex items-start gap-3 p-3 border rounded-xl cursor-pointer transition-all ${
+                              selectedAddressId === addr.id
+                                ? "border-blue-400 bg-blue-50/30"
+                                : "border-gray-100 hover:border-gray-200"
+                            }`}
+                          >
+                            <input
+                              type="radio"
+                              name="savedAddress"
+                              value={addr.id}
+                              checked={selectedAddressId === addr.id}
+                              onChange={() => setSelectedAddressId(addr.id)}
+                              className="mt-1"
+                            />
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center gap-2">
+                                <span className="text-sm font-medium text-gray-800">{addr.fullName}</span>
+                                {addr.isDefault && (
+                                  <span className="text-[10px] px-1.5 py-0.5 rounded bg-gray-100 text-gray-500">
+                                    Үндсэн
+                                  </span>
+                                )}
+                              </div>
+                              <p className="text-xs text-gray-500 mt-0.5">{addr.phone}</p>
+                              <p className="text-xs text-gray-400 mt-0.5">
+                                {addr.city}, {addr.district}, {addr.street}
+                              </p>
+                            </div>
+                          </label>
+                        ))}
+                      </div>
+                    )}
                   </div>
-                ))}
-                <div>
-                  <label className="block text-xs text-gray-500 mb-1.5">Хот</label>
-                  <select value={form.city} onChange={(e) => set("city", e.target.value)}
-                    className="w-full border border-gray-200 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400 bg-white">
-                    <option>Улаанбаатар</option>
-                    <option>Дархан</option>
-                    <option>Эрдэнэт</option>
-                    <option>Бусад аймаг</option>
-                  </select>
-                </div>
+                )}
+
+                {(addressMode === "new" || savedAddresses.length === 0) && (
+                  <>
+                    {[
+                      { key: "fullName", label: "Овог нэр", placeholder: "Болд Батаа" },
+                      { key: "phone",    label: "Утас",      placeholder: "9900 0000" },
+                      { key: "street",   label: "Гудамж / хаяг", placeholder: "1-р хороо, 5-р байр" },
+                      { key: "district", label: "Дүүрэг / сум",  placeholder: "Сүхбаатар дүүрэг" },
+                    ].map(({ key, label, placeholder }) => (
+                      <div key={key}>
+                        <label className="block text-xs text-gray-500 mb-1.5">{label} *</label>
+                        <input
+                          required value={(form as any)[key]}
+                          onChange={(e) => set(key, e.target.value)}
+                          placeholder={placeholder}
+                          className="w-full border border-gray-200 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400"
+                        />
+                      </div>
+                    ))}
+                    <div>
+                      <label className="block text-xs text-gray-500 mb-1.5">Хот</label>
+                      <select value={form.city} onChange={(e) => set("city", e.target.value)}
+                        className="w-full border border-gray-200 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400 bg-white">
+                        <option>Улаанбаатар</option>
+                        <option>Дархан</option>
+                        <option>Эрдэнэт</option>
+                        <option>Бусад аймаг</option>
+                      </select>
+                    </div>
+                    <label className="flex items-center gap-2 text-sm text-gray-600">
+                      <input
+                        type="checkbox"
+                        checked={saveAddress}
+                        onChange={(e) => setSaveAddress(e.target.checked)}
+                        className="rounded border-gray-300"
+                      />
+                      Энэ хаягийг дараагийн захиалгад ашиглах
+                    </label>
+                  </>
+                )}
                 <div>
                   <label className="block text-xs text-gray-500 mb-1.5">Нэмэлт тайлбар</label>
                   <textarea value={form.notes} onChange={(e) => set("notes", e.target.value)}

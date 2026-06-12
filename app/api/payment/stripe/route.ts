@@ -3,26 +3,30 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { stripe } from "@/lib/stripe";
+import {
+  addressFieldsSchema,
+  resolveCheckoutAddress,
+} from "@/lib/checkout-address";
 import { z } from "zod";
 
-const schema = z.object({
-  address: z.object({
-    fullName: z.string().min(1),
-    phone: z.string().min(1),
-    street: z.string().min(1),
-    district: z.string().min(1),
-    city: z.string().min(1),
-  }),
-  items: z.array(
-    z.object({
-      productId: z.string(),
-      quantity: z.number().int().positive(),
-      price: z.number().positive(),
-    })
-  ),
-  totalAmount: z.number().positive(),
-  notes: z.string().optional(),
-});
+const schema = z
+  .object({
+    addressId: z.string().optional(),
+    address: addressFieldsSchema.optional(),
+    saveAddress: z.boolean().optional(),
+    items: z.array(
+      z.object({
+        productId: z.string(),
+        quantity: z.number().int().positive(),
+        price: z.number().positive(),
+      })
+    ),
+    totalAmount: z.number().positive(),
+    notes: z.string().optional(),
+  })
+  .refine((data) => data.addressId || data.address, {
+    message: "Хаяг эсвэл хадгалсан хаягийн ID шаардлагатай",
+  });
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -36,22 +40,30 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  const { address, items, totalAmount, notes } = parsed.data;
+  const { addressId, address, saveAddress, items, totalAmount, notes } =
+    parsed.data;
   const userId = (session.user as any).id;
 
-  // Бүтээгдэхүүн нэрийг авах
   const products = await prisma.product.findMany({
     where: { id: { in: items.map((i) => i.productId) } },
     select: { id: true, name: true },
   });
   const productMap = Object.fromEntries(products.map((p) => [p.id, p.name]));
 
-  // Address хадгалах
-  const savedAddress = await prisma.address.create({
-    data: { userId, ...address, isDefault: false },
-  });
+  let savedAddress;
+  try {
+    savedAddress = await resolveCheckoutAddress(userId, {
+      addressId,
+      address,
+      saveAddress,
+    });
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Хаягийн алдаа" },
+      { status: 400 }
+    );
+  }
 
-  // Order PENDING төлөвтэй үүсгэх
   const order = await prisma.order.create({
     data: {
       userId,
@@ -70,7 +82,6 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  // Stripe Checkout Session үүсгэх
   const stripeSession = await stripe.checkout.sessions.create({
     payment_method_types: ["card"],
     mode: "payment",
@@ -80,8 +91,6 @@ export async function POST(req: NextRequest) {
         product_data: {
           name: productMap[item.productId] ?? "Бүтээгдэхүүн",
         },
-        // Stripe cent-ээр авдаг, ₮-г USD болгон хөрвүүлэх
-        // Жинхэнэ ашиглалтад MNT→USD ханш ашиглана
         unit_amount: Math.round((item.price / 3500) * 100),
       },
       quantity: item.quantity,

@@ -21,6 +21,26 @@ type UserProfile = {
   orders: Order[];
 };
 
+type SavedAddress = {
+  id: string;
+  fullName: string;
+  phone: string;
+  street: string;
+  district: string;
+  city: string;
+  isDefault: boolean;
+  createdAt: string;
+};
+
+const emptyAddressForm = {
+  fullName: "",
+  phone: "",
+  street: "",
+  district: "",
+  city: "Улаанбаатар",
+  isDefault: false,
+};
+
 const statusMap: Record<string, { label: string; color: string }> = {
   PENDING:    { label: "Хүлээгдэж буй",    color: "bg-yellow-50 text-yellow-700 border-yellow-100" },
   PAID:       { label: "Төлөгдсөн",         color: "bg-blue-50 text-blue-700 border-blue-100" },
@@ -35,7 +55,16 @@ export default function ProfilePage() {
   const router = useRouter();
   const [profile, setProfile] = useState<UserProfile | null>(null);
   const [loading, setLoading] = useState(true);
-  const [activeTab, setActiveTab] = useState<"orders" | "settings">("orders");
+  const [activeTab, setActiveTab] = useState<"orders" | "addresses" | "settings">("orders");
+
+  // Addresses
+  const [addresses, setAddresses] = useState<SavedAddress[]>([]);
+  const [addressesLoading, setAddressesLoading] = useState(false);
+  const [showAddressForm, setShowAddressForm] = useState(false);
+  const [editingAddressId, setEditingAddressId] = useState<string | null>(null);
+  const [addressForm, setAddressForm] = useState(emptyAddressForm);
+  const [addressError, setAddressError] = useState("");
+  const [addressSaving, setAddressSaving] = useState(false);
 
   // Settings form
   const [name, setName] = useState("");
@@ -63,6 +92,95 @@ export default function ProfilePage() {
         });
     }
   }, [status]);
+
+  const loadAddresses = async () => {
+    setAddressesLoading(true);
+    try {
+      const res = await fetch("/api/addresses");
+      const data = await res.json();
+      if (Array.isArray(data)) setAddresses(data);
+    } finally {
+      setAddressesLoading(false);
+    }
+  };
+
+  useEffect(() => {
+    if (status === "authenticated" && activeTab === "addresses") {
+      loadAddresses();
+    }
+  }, [status, activeTab]);
+
+  const openNewAddressForm = () => {
+    setEditingAddressId(null);
+    setAddressForm(emptyAddressForm);
+    setAddressError("");
+    setShowAddressForm(true);
+  };
+
+  const openEditAddressForm = (address: SavedAddress) => {
+    setEditingAddressId(address.id);
+    setAddressForm({
+      fullName: address.fullName,
+      phone: address.phone,
+      street: address.street,
+      district: address.district,
+      city: address.city,
+      isDefault: address.isDefault,
+    });
+    setAddressError("");
+    setShowAddressForm(true);
+  };
+
+  const handleAddressSubmit = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAddressSaving(true);
+    setAddressError("");
+
+    const url = editingAddressId
+      ? `/api/addresses/${editingAddressId}`
+      : "/api/addresses";
+    const method = editingAddressId ? "PATCH" : "POST";
+
+    const res = await fetch(url, {
+      method,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(addressForm),
+    });
+
+    if (res.ok) {
+      setShowAddressForm(false);
+      setEditingAddressId(null);
+      setAddressForm(emptyAddressForm);
+      await loadAddresses();
+    } else {
+      const data = await res.json();
+      setAddressError(typeof data.error === "string" ? data.error : "Алдаа гарлаа");
+    }
+
+    setAddressSaving(false);
+  };
+
+  const handleDeleteAddress = async (id: string) => {
+    if (!confirm("Энэ хаягийг устгах уу?")) return;
+
+    const res = await fetch(`/api/addresses/${id}`, { method: "DELETE" });
+    if (res.ok) {
+      await loadAddresses();
+    } else {
+      const data = await res.json();
+      alert(typeof data.error === "string" ? data.error : "Устгах боломжгүй");
+    }
+  };
+
+  const handleSetDefaultAddress = async (id: string) => {
+    const res = await fetch(`/api/addresses/${id}`, {
+      method: "PATCH",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ isDefault: true }),
+    });
+
+    if (res.ok) await loadAddresses();
+  };
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -124,8 +242,8 @@ export default function ProfilePage() {
       </div>
 
       {/* Tabs */}
-      <div className="flex gap-2 mb-5">
-        {(["orders", "settings"] as const).map((tab) => (
+      <div className="flex gap-2 mb-5 flex-wrap">
+        {(["orders", "addresses", "settings"] as const).map((tab) => (
           <button
             key={tab}
             onClick={() => setActiveTab(tab)}
@@ -135,7 +253,11 @@ export default function ProfilePage() {
                 : "bg-white border border-gray-100 text-gray-500 hover:text-gray-800"
             }`}
           >
-            {tab === "orders" ? `Захиалгууд (${profile.orders.length})` : "Тохиргоо"}
+            {tab === "orders"
+              ? `Захиалгууд (${profile.orders.length})`
+              : tab === "addresses"
+                ? "Хаягууд"
+                : "Тохиргоо"}
           </button>
         ))}
       </div>
@@ -224,6 +346,170 @@ export default function ProfilePage() {
                 </div>
               );
             })
+          )}
+        </div>
+      )}
+
+      {/* Addresses tab */}
+      {activeTab === "addresses" && (
+        <div className="space-y-4">
+          <div className="flex items-center justify-between">
+            <p className="text-sm text-gray-500">Хадгалсан хүргэлтийн хаягууд</p>
+            {!showAddressForm && (
+              <button
+                type="button"
+                onClick={openNewAddressForm}
+                className="text-sm bg-blue-600 text-white px-4 py-2 rounded-lg hover:bg-blue-700 transition-colors"
+              >
+                + Шинэ хаяг
+              </button>
+            )}
+          </div>
+
+          {showAddressForm && (
+            <form onSubmit={handleAddressSubmit} className="bg-white border border-gray-100 rounded-xl p-5 space-y-4">
+              <h2 className="text-sm font-medium text-gray-700">
+                {editingAddressId ? "Хаяг засах" : "Шинэ хаяг нэмэх"}
+              </h2>
+              {[
+                { key: "fullName", label: "Овог нэр", placeholder: "Болд Батаа" },
+                { key: "phone", label: "Утас", placeholder: "9900 0000" },
+                { key: "street", label: "Гудамж / хаяг", placeholder: "1-р хороо, 5-р байр" },
+                { key: "district", label: "Дүүрэг / сум", placeholder: "Сүхбаатар дүүрэг" },
+              ].map(({ key, label, placeholder }) => (
+                <div key={key}>
+                  <label className="block text-xs text-gray-500 mb-1.5">{label} *</label>
+                  <input
+                    required
+                    value={(addressForm as any)[key]}
+                    onChange={(e) =>
+                      setAddressForm((p) => ({ ...p, [key]: e.target.value }))
+                    }
+                    placeholder={placeholder}
+                    className="w-full border border-gray-200 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400"
+                  />
+                </div>
+              ))}
+              <div>
+                <label className="block text-xs text-gray-500 mb-1.5">Хот</label>
+                <select
+                  value={addressForm.city}
+                  onChange={(e) => setAddressForm((p) => ({ ...p, city: e.target.value }))}
+                  className="w-full border border-gray-200 rounded-lg px-3.5 py-2.5 text-sm focus:outline-none focus:ring-2 focus:ring-blue-100 focus:border-blue-400 bg-white"
+                >
+                  <option>Улаанбаатар</option>
+                  <option>Дархан</option>
+                  <option>Эрдэнэт</option>
+                  <option>Бусад аймаг</option>
+                </select>
+              </div>
+              <label className="flex items-center gap-2 text-sm text-gray-600">
+                <input
+                  type="checkbox"
+                  checked={addressForm.isDefault}
+                  onChange={(e) =>
+                    setAddressForm((p) => ({ ...p, isDefault: e.target.checked }))
+                  }
+                  className="rounded border-gray-300"
+                />
+                Үндсэн хаяг болгох
+              </label>
+              {addressError && (
+                <div className="p-3 bg-red-50 border border-red-100 rounded-lg text-sm text-red-600">
+                  {addressError}
+                </div>
+              )}
+              <div className="flex gap-2">
+                <button
+                  type="submit"
+                  disabled={addressSaving}
+                  className="flex-1 bg-blue-600 text-white text-sm py-2.5 rounded-lg font-medium hover:bg-blue-700 transition-colors disabled:opacity-60"
+                >
+                  {addressSaving ? "Хадгалж байна..." : "Хадгалах"}
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setShowAddressForm(false);
+                    setEditingAddressId(null);
+                    setAddressError("");
+                  }}
+                  className="px-4 text-sm text-gray-500 hover:text-gray-700"
+                >
+                  Цуцлах
+                </button>
+              </div>
+            </form>
+          )}
+
+          {addressesLoading ? (
+            <div className="text-center py-12 text-sm text-gray-400">Уншиж байна...</div>
+          ) : addresses.length === 0 ? (
+            <div className="bg-white border border-gray-100 rounded-xl py-16 text-center">
+              <div className="text-4xl mb-3">📍</div>
+              <p className="text-gray-500 font-medium mb-1">Хадгалсан хаяг байхгүй</p>
+              <p className="text-sm text-gray-400 mb-5">Checkout хуудсаас эсвэл энд шинэ хаяг нэмнэ үү</p>
+              {!showAddressForm && (
+                <button
+                  type="button"
+                  onClick={openNewAddressForm}
+                  className="bg-gray-900 text-white text-sm px-6 py-2.5 rounded-lg hover:bg-gray-700 transition-colors"
+                >
+                  Хаяг нэмэх
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="space-y-3">
+              {addresses.map((address) => (
+                <div
+                  key={address.id}
+                  className="bg-white border border-gray-100 rounded-xl p-4"
+                >
+                  <div className="flex items-start justify-between gap-4">
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <span className="text-sm font-medium text-gray-800">{address.fullName}</span>
+                        {address.isDefault && (
+                          <span className="text-[10px] px-1.5 py-0.5 rounded bg-blue-50 text-blue-600 border border-blue-100">
+                            Үндсэн
+                          </span>
+                        )}
+                      </div>
+                      <p className="text-xs text-gray-500 mt-1">{address.phone}</p>
+                      <p className="text-xs text-gray-400 mt-0.5">
+                        {address.city}, {address.district}, {address.street}
+                      </p>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {!address.isDefault && (
+                        <button
+                          type="button"
+                          onClick={() => handleSetDefaultAddress(address.id)}
+                          className="text-xs text-blue-600 hover:text-blue-700"
+                        >
+                          Үндсэн болгох
+                        </button>
+                      )}
+                      <button
+                        type="button"
+                        onClick={() => openEditAddressForm(address)}
+                        className="text-xs text-gray-500 hover:text-gray-700"
+                      >
+                        Засах
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDeleteAddress(address.id)}
+                        className="text-xs text-red-500 hover:text-red-600"
+                      >
+                        Устгах
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
           )}
         </div>
       )}

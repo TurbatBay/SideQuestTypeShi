@@ -3,26 +3,30 @@ import { getServerSession } from "next-auth";
 import { authOptions } from "@/lib/auth";
 import { prisma } from "@/lib/prisma";
 import { createQPayInvoice } from "@/lib/qpay";
+import {
+  addressFieldsSchema,
+  resolveCheckoutAddress,
+} from "@/lib/checkout-address";
 import { z } from "zod";
 
-const schema = z.object({
-  address: z.object({
-    fullName: z.string().min(1),
-    phone: z.string().min(1),
-    street: z.string().min(1),
-    district: z.string().min(1),
-    city: z.string().min(1),
-  }),
-  items: z.array(
-    z.object({
-      productId: z.string(),
-      quantity: z.number().int().positive(),
-      price: z.number().positive(),
-    })
-  ),
-  totalAmount: z.number().positive(),
-  notes: z.string().optional(),
-});
+const schema = z
+  .object({
+    addressId: z.string().optional(),
+    address: addressFieldsSchema.optional(),
+    saveAddress: z.boolean().optional(),
+    items: z.array(
+      z.object({
+        productId: z.string(),
+        quantity: z.number().int().positive(),
+        price: z.number().positive(),
+      })
+    ),
+    totalAmount: z.number().positive(),
+    notes: z.string().optional(),
+  })
+  .refine((data) => data.addressId || data.address, {
+    message: "Хаяг эсвэл хадгалсан хаягийн ID шаардлагатай",
+  });
 
 export async function POST(req: NextRequest) {
   const session = await getServerSession(authOptions);
@@ -36,15 +40,24 @@ export async function POST(req: NextRequest) {
     return NextResponse.json({ error: parsed.error.flatten() }, { status: 400 });
   }
 
-  const { address, items, totalAmount, notes } = parsed.data;
+  const { addressId, address, saveAddress, items, totalAmount, notes } =
+    parsed.data;
   const userId = (session.user as any).id;
 
-  // Address хадгалах
-  const savedAddress = await prisma.address.create({
-    data: { userId, ...address, isDefault: false },
-  });
+  let savedAddress;
+  try {
+    savedAddress = await resolveCheckoutAddress(userId, {
+      addressId,
+      address,
+      saveAddress,
+    });
+  } catch (error) {
+    return NextResponse.json(
+      { error: error instanceof Error ? error.message : "Хаягийн алдаа" },
+      { status: 400 }
+    );
+  }
 
-  // Order үүсгэх
   const order = await prisma.order.create({
     data: {
       userId,
@@ -63,7 +76,6 @@ export async function POST(req: NextRequest) {
     },
   });
 
-  // QPay invoice үүсгэх
   const callbackUrl = `${process.env.NEXTAUTH_URL}/api/payment/webhook/qpay?orderId=${order.id}`;
 
   const qpayData = await createQPayInvoice({
@@ -73,7 +85,6 @@ export async function POST(req: NextRequest) {
     callbackUrl,
   });
 
-  // QPay invoice ID-г order-д хадгалах
   await prisma.order.update({
     where: { id: order.id },
     data: { stripePaymentId: `qpay_${qpayData.invoice_id}` },
@@ -82,8 +93,8 @@ export async function POST(req: NextRequest) {
   return NextResponse.json({
     orderId: order.id,
     qpayInvoiceId: qpayData.invoice_id,
-    qrImage: qpayData.qr_image,       // base64 QR зураг
-    qrText: qpayData.qr_text,         // QR текст
-    deeplinks: qpayData.urls ?? [],   // банкны app deeplink-үүд
+    qrImage: qpayData.qr_image,
+    qrText: qpayData.qr_text,
+    deeplinks: qpayData.urls ?? [],
   });
 }
